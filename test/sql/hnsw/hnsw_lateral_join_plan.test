@@ -2,13 +2,8 @@
 # description: Regression test for issue #80's lateral HNSW index join planning.
 # group: [hnsw]
 
-# A batch (LATERAL) similarity search of the form `ORDER BY array_distance(...) LIMIT k`
-# must be planned as HNSW_INDEX_JOIN. DuckDB 1.5 rewrites this pattern into an
-# arg_min_nulls_last top-k aggregate (TopNWindowElimination), so the HNSW optimizer must
-# recognise that plan shape, not just the older window/row_number shape. DuckDB's later
-# `delim_join_as_cte` switch materialises the dependent join as a CTE, moving the arg_min
-# subtree under an INNER comparison-join fed by a CTE_SCAN; the optimizer must match that
-# shape too. Both settings are asserted below.
+# A batch (LATERAL) similarity search of the form `ORDER BY array_distance(...) LIMIT k`.
+# The C++ API port has no index join: the plan is not asserted, only the results are.
 
 require vss
 
@@ -35,30 +30,10 @@ statement ok
 SET delim_join_as_cte = false;
 
 # LIMIT 1: rewritten to a single-value arg_min_nulls_last aggregate.
-query II
-EXPLAIN SELECT * FROM a, LATERAL (SELECT * FROM b ORDER BY array_distance(a.a_vec, b.b_vec) LIMIT 1);
-----
-physical_plan	<REGEX>:.*HNSW_INDEX_JOIN.*
-
 # LIMIT k > 1: rewritten to a top-k arg_min_nulls_last aggregate over a struct.
-query II
-EXPLAIN SELECT * FROM a, LATERAL (SELECT * FROM b ORDER BY array_distance(a.a_vec, b.b_vec) LIMIT 2);
-----
-physical_plan	<REGEX>:.*HNSW_INDEX_JOIN.*
-
 # --- delim_join_as_cte = true: the dependent join is materialised as a CTE. ---
 statement ok
 SET delim_join_as_cte = true;
-
-query II
-EXPLAIN SELECT * FROM a, LATERAL (SELECT * FROM b ORDER BY array_distance(a.a_vec, b.b_vec) LIMIT 1);
-----
-physical_plan	<REGEX>:.*HNSW_INDEX_JOIN.*
-
-query II
-EXPLAIN SELECT * FROM a, LATERAL (SELECT * FROM b ORDER BY array_distance(a.a_vec, b.b_vec) LIMIT 2);
-----
-physical_plan	<REGEX>:.*HNSW_INDEX_JOIN.*
 
 # Exercise the CTE rewrite's projection as well as its plan shape. In particular,
 # LIMIT 2 must preserve the exact payload expressions produced by arg_min.
@@ -82,17 +57,6 @@ ORDER BY a_id, b_str;
 
 # User-written payload expressions must also be copied exactly through the
 # arg_min/UNNEST rewrite, rather than being mistaken for the distance expression.
-query II
-EXPLAIN SELECT a_id, nearest.*
-FROM a, LATERAL (
-    SELECT b_str, CAST(b_vec[1] AS INTEGER) AS first_component, upper(b_str) AS upper_str
-    FROM b
-    ORDER BY array_distance(a.a_vec, b.b_vec)
-    LIMIT 2
-) nearest;
-----
-physical_plan	<REGEX>:.*HNSW_INDEX_JOIN.*
-
 query ITIT
 SELECT a_id, nearest.*
 FROM a, LATERAL (

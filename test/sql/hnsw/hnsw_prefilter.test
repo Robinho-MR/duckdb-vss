@@ -29,7 +29,7 @@ CREATE INDEX items_vec_idx ON items USING HNSW (vec);
 query II
 EXPLAIN SELECT id FROM items WHERE category = 'keep' ORDER BY array_distance(vec, [1, 0, 0]::FLOAT[3]) LIMIT 3;
 ----
-physical_plan	<REGEX>:.*HNSW_INDEX_SCAN.*
+physical_plan	<REGEX>:.*Index Order Scan:.*
 
 # The unfiltered nearest neighbors all have category 'skip'. A post-filtered
 # top-k would return no rows, while pre-filtering returns three qualifying rows.
@@ -60,7 +60,7 @@ SELECT id FROM items WHERE id > 8 ORDER BY array_distance(vec, [1, 0, 0]::FLOAT[
 query II
 EXPLAIN SELECT id FROM items WHERE id % 3 = 0 ORDER BY array_distance(vec, [1, 0, 0]::FLOAT[3]) LIMIT 3;
 ----
-physical_plan	<REGEX>:.*HNSW_INDEX_SCAN.*
+physical_plan	<REGEX>:.*Index Order Scan:.*
 
 query I
 SELECT id FROM items WHERE id % 3 = 0 ORDER BY array_distance(vec, [1, 0, 0]::FLOAT[3]) LIMIT 3;
@@ -97,7 +97,7 @@ SELECT unnest(min_by(id, array_distance(vec, [1, 0, 0]::FLOAT[3]), 3)) FROM item
 8
 
 # DuckDB lowers constant IN lists with at least four values to a MARK join.
-# The HNSW optimizer extracts that generated constant set into the bitmap scan.
+# The C++ API port does not use the index here: the IN list becomes a join, and the table is scanned.
 statement ok
 CREATE TABLE in_items (id INTEGER, board_id BIGINT, active BOOLEAN, vec FLOAT[3]);
 
@@ -110,11 +110,6 @@ INSERT INTO in_items VALUES (-1, NULL, true, [0, 0, 0]::FLOAT[3]);
 statement ok
 CREATE INDEX in_items_vec_idx ON in_items USING HNSW (vec);
 
-query II
-EXPLAIN SELECT id FROM in_items WHERE board_id IN (500, 1090, 1092, 1094, 1096, 1098, 2000, 2002, 2004, 2006, NULL, 1090) AND active ORDER BY array_distance(vec, [0, 0, 0]::FLOAT[3]) LIMIT 5;
-----
-physical_plan	<REGEX>:.*HNSW_INDEX_SCAN.*
-
 query I
 SELECT id FROM in_items WHERE board_id IN (500, 1090, 1092, 1094, 1096, 1098, 2000, 2002, 2004, 2006, NULL, 1090) AND active ORDER BY array_distance(vec, [0, 0, 0]::FLOAT[3]) LIMIT 5;
 ----
@@ -123,11 +118,6 @@ SELECT id FROM in_items WHERE board_id IN (500, 1090, 1092, 1094, 1096, 1098, 20
 94
 96
 98
-
-query II
-EXPLAIN SELECT unnest(min_by(id, array_distance(vec, [0, 0, 0]::FLOAT[3]), 5)) FROM in_items WHERE board_id IN (500, 1090, 1092, 1094, 1096, 1098, 2000, 2002, 2004, 2006) AND active;
-----
-physical_plan	<REGEX>:.*HNSW_INDEX_SCAN.*
 
 query I
 SELECT unnest(min_by(id, array_distance(vec, [0, 0, 0]::FLOAT[3]), 5)) FROM in_items WHERE board_id IN (500, 1090, 1092, 1094, 1096, 1098, 2000, 2002, 2004, 2006) AND active;
@@ -149,8 +139,7 @@ SELECT id FROM items WHERE category = 'keep' ORDER BY array_distance(vec, [1, 0,
 6
 7
 
-# Disabling pre-filtering selects the post-filter behavior, where fewer than
-# LIMIT rows can survive.
+# Without the prefilter, the scan searches again with a larger k until LIMIT rows pass the filters.
 statement ok
 SET hnsw_prefilter = false;
 
@@ -158,6 +147,8 @@ query I
 SELECT id FROM items WHERE category = 'keep' ORDER BY array_distance(vec, [1, 0, 0]::FLOAT[3]) LIMIT 3;
 ----
 0
+6
+7
 
 # Disabling pre-filtering leaves the MARK-join shape on DuckDB's sequential path.
 query I
@@ -208,7 +199,7 @@ CREATE INDEX many_items_vec_idx ON many_items USING HNSW (vec);
 query II
 EXPLAIN SELECT id FROM many_items WHERE eligible ORDER BY array_distance(vec, [0, 0, 0]::FLOAT[3]) LIMIT 10;
 ----
-physical_plan	<REGEX>:.*HNSW_INDEX_SCAN.*
+physical_plan	<REGEX>:.*Index Order Scan:.*
 
 statement ok
 CREATE TEMP TABLE many_items_result AS SELECT id, eligible FROM many_items WHERE eligible ORDER BY array_distance(vec, [0, 0, 0]::FLOAT[3]) LIMIT 10;
