@@ -89,7 +89,8 @@ bool ReadQueryVector(const Value &value, idx_t dimensions, std::vector<float> &o
 	return true;
 }
 
-//! An ordered scan: searches the index for the best k rows, growing k as DuckDB asks for more
+//! An ordered scan: searches the index for the best k rows, growing k as DuckDB asks for more. With the row filter of
+//! the table scan, it searches only the rows that pass the filters of the query.
 class HNSWIndexScan final : public GrowingIndexScan {
 public:
 	HNSWIndexScan(const IndexScanInit &init, const HNSWIndex &index, std::vector<float> query, idx_t ef_search)
@@ -98,7 +99,7 @@ public:
 
 protected:
 	auto Search(idx_t k) -> std::vector<int64_t> override {
-		return index.Search(query.data(), k, ef_search);
+		return index.Search(query.data(), k, ef_search, GetRowFilter() ? &*GetRowFilter() : nullptr);
 	}
 
 private:
@@ -335,10 +336,22 @@ auto HNSWIndex::GetStats() const -> HNSWIndexStats {
 	return result;
 }
 
-auto HNSWIndex::Search(const float *query, idx_t k, idx_t ef_search) const -> std::vector<int64_t> {
-	auto result = index.ef_search(query, k, ef_search);
+auto HNSWIndex::Search(const float *query, idx_t k, idx_t ef_search, const IndexRowFilter *row_filter) const
+    -> std::vector<int64_t> {
+	if (!row_filter) {
+		auto result = index.ef_search(query, k, ef_search);
+		std::vector<int64_t> row_ids(result.size());
+		result.dump_to(row_ids.data());
+		return row_ids;
+	}
+	auto result =
+	    index.filtered_ef_search(query, k, ef_search, [&](int64_t row_id) { return row_filter->Contains(row_id); });
 	std::vector<int64_t> row_ids(result.size());
 	result.dump_to(row_ids.data());
+	// The search accepts only rows of the filter; keep it so should the library ever return others
+	row_ids.erase(
+	    std::remove_if(row_ids.begin(), row_ids.end(), [&](int64_t row_id) { return !row_filter->Contains(row_id); }),
+	    row_ids.end());
 	return row_ids;
 }
 
@@ -352,13 +365,19 @@ auto HNSWIndex::InitScan(IndexScanInit &init) const -> std::unique_ptr<IndexScan
 	if (!ReadQueryVector(order->arguments[0], GetVectorSize(), query)) {
 		return nullptr;
 	}
+	auto &config = init.GetContext().GetConfig();
 	auto ef_search = GetDefaultEfSearch();
-	auto setting = init.GetContext().GetConfig().TryGetOption("hnsw_ef_search");
+	auto setting = config.TryGetOption("hnsw_ef_search");
 	if (setting && !setting->value.IsNull()) {
 		auto value = setting->value.Get<int64_t>();
 		if (value > 0) {
 			ef_search = static_cast<idx_t>(value);
 		}
+	}
+	// Search only the rows that pass the filters of the query, so a selective filter still finds k rows
+	auto prefilter = config.TryGetOption("hnsw_prefilter");
+	if (!prefilter || prefilter->value.IsNull() || prefilter->value.Get<bool>()) {
+		init.RequestRowFilter();
 	}
 	return std::make_unique<HNSWIndexScan>(init, *this, std::move(query), ef_search);
 }
@@ -368,19 +387,27 @@ void HNSWIndex::Register(Extension &extension, Factory &factory) {
 	struct DistanceFunction {
 		idx_t strategy;
 		const char *name;
+		//! A similarity: the nearest rows have the largest values
+		bool descending;
 	};
 	static constexpr DistanceFunction FUNCTIONS[] = {
-	    {STRATEGY_L2SQ, "array_distance"},
-	    {STRATEGY_L2SQ, "<->"},
-	    {STRATEGY_COSINE, "array_cosine_distance"},
-	    {STRATEGY_COSINE, "<=>"},
-	    {STRATEGY_IP, "array_negative_inner_product"},
-	    {STRATEGY_IP, "<#>"},
+	    {STRATEGY_L2SQ, "array_distance", false},
+	    {STRATEGY_L2SQ, "<->", false},
+	    {STRATEGY_COSINE, "array_cosine_distance", false},
+	    {STRATEGY_COSINE, "<=>", false},
+	    {STRATEGY_COSINE, "array_cosine_similarity", true},
+	    {STRATEGY_IP, "array_negative_inner_product", false},
+	    {STRATEGY_IP, "<#>", false},
+	    {STRATEGY_IP, "array_inner_product", true},
 	};
-	// The distance functions are symmetric: the key may be either argument
+	// The functions are symmetric: the key may be either argument. As DuckDB orders by "c - x" or "-x" as by x
+	// reversed, the similarities also match ORDER BY 1 - array_cosine_similarity(...) and -array_inner_product(...).
 	for (auto &function : FUNCTIONS) {
 		for (idx_t key_argument = 0; key_argument < 2; key_argument++) {
-			index_type.AddOrderStrategy(function.strategy, function.name).SetKeyArgument(key_argument).SetApproximate();
+			index_type.AddOrderStrategy(function.strategy, function.name)
+			    .SetKeyArgument(key_argument)
+			    .SetDescending(function.descending)
+			    .SetApproximate();
 		}
 	}
 	extension.Register(index_type);

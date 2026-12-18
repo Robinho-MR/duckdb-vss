@@ -139,7 +139,7 @@ SELECT id FROM items WHERE category = 'keep' ORDER BY array_distance(vec, [1, 0,
 6
 7
 
-# hnsw_prefilter has no effect: the scan searches again with a larger k until LIMIT rows pass the filters.
+# Without the prefilter, the scan searches again with a larger k until LIMIT rows pass the filters.
 statement ok
 SET hnsw_prefilter = false;
 

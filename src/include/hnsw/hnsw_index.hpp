@@ -66,8 +66,9 @@ public:
 	auto GetStats() const -> HNSWIndexStats;
 	//! The strategy id of the metric of the index
 	auto GetStrategy() const -> idx_t;
-	//! Searches for the `k` nearest rows of `query`
-	auto Search(const float *query, idx_t k, idx_t ef_search) const -> std::vector<int64_t>;
+	//! Searches for the `k` nearest rows of `query`, among the rows of the row filter if there is one
+	auto Search(const float *query, idx_t k, idx_t ef_search, const IndexRowFilter *row_filter) const
+	    -> std::vector<int64_t>;
 	auto GetDefaultEfSearch() const -> idx_t;
 
 private:

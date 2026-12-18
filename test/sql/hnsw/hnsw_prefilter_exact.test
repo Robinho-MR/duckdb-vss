@@ -1,0 +1,67 @@
+# name: test/sql/hnsw/hnsw_prefilter_exact.test
+# description: Pre-filtered HNSW top-k queries return the exact result over a wide range of filter selectivities.
+# group: [hnsw]
+
+require vss
+
+require noforcestorage
+
+statement ok
+CREATE TABLE pts AS SELECT i AS id, i % 10 AS cat, [cos(i), sin(i), (i % 17) / 17.0]::FLOAT[3] AS vec FROM range(1000) t(i);
+
+statement ok
+CREATE INDEX pts_idx ON pts USING HNSW (vec);
+
+statement ok
+CREATE INDEX pts_cos_idx ON pts USING HNSW (vec) WITH (metric = 'cosine');
+
+# A search this wide finds the exact neighbors of 1000 points
+statement ok
+SET hnsw_ef_search = 1000;
+
+query II
+EXPLAIN SELECT id FROM pts WHERE cat = 3 ORDER BY array_distance(vec, [0.5, 0.5, 0.5]::FLOAT[3]) LIMIT 10;
+----
+physical_plan	<REGEX>:.*Index Order Scan:.*
+
+foreach setting index_order_scan_on index_order_scan_off prefilter_off
+
+onlyif setting=index_order_scan_off
+statement ok
+SET disabled_optimizers = 'index_order_scan';
+
+onlyif setting=prefilter_off
+statement ok
+SET hnsw_prefilter = false;
+
+# 10% of the rows pass
+query I nosort cat
+SELECT id FROM pts WHERE cat = 3 ORDER BY array_distance(vec, [0.5, 0.5, 0.5]::FLOAT[3]) LIMIT 10;
+
+# 2% pass, among the farthest rows
+query I nosort far
+SELECT id FROM pts WHERE id % 50 = 7 ORDER BY array_distance(vec, [-1, 0, 1]::FLOAT[3]) LIMIT 10;
+
+# fewer rows pass than the limit asks for
+query I nosort few
+SELECT id FROM pts WHERE id % 250 = 1 ORDER BY array_distance(vec, [0, 1, 0]::FLOAT[3]) LIMIT 10;
+
+# none pass
+query I nosort none
+SELECT id FROM pts WHERE id > 5000 ORDER BY array_distance(vec, [0, 1, 0]::FLOAT[3]) LIMIT 10;
+
+# 90% pass, with two filters
+query I nosort most
+SELECT id FROM pts WHERE cat < 9 AND id >= 10 ORDER BY array_distance(vec, [0.1, -0.9, 0.3]::FLOAT[3]) LIMIT 20;
+
+# the cosine distance and min_by
+query I nosort cosine
+SELECT unnest(min_by(id, array_cosine_distance(vec, [1, 1, 0]::FLOAT[3]), 5)) FROM pts WHERE cat IN (1, 2);
+
+statement ok
+RESET disabled_optimizers;
+
+statement ok
+RESET hnsw_prefilter;
+
+endloop
