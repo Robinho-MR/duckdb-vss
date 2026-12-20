@@ -2,8 +2,9 @@
 # description: Regression test for issue #80's lateral HNSW index join planning.
 # group: [hnsw]
 
-# A batch (LATERAL) similarity search of the form `ORDER BY array_distance(...) LIMIT k`.
-# The C++ API port has no index join: the plan is not asserted, only the results are.
+# A batch (LATERAL) similarity search of the form `ORDER BY array_distance(...) LIMIT k`
+# must be planned as an index order join: DuckDB searches the index once per outer row.
+# Both settings of `delim_join_as_cte` are asserted below.
 
 require vss
 
@@ -30,10 +31,30 @@ statement ok
 SET delim_join_as_cte = false;
 
 # LIMIT 1: rewritten to a single-value arg_min_nulls_last aggregate.
+query II
+EXPLAIN SELECT * FROM a, LATERAL (SELECT * FROM b ORDER BY array_distance(a.a_vec, b.b_vec) LIMIT 1);
+----
+physical_plan	<REGEX>:.*Index Order Join:.*my_idx.*
+
 # LIMIT k > 1: rewritten to a top-k arg_min_nulls_last aggregate over a struct.
+query II
+EXPLAIN SELECT * FROM a, LATERAL (SELECT * FROM b ORDER BY array_distance(a.a_vec, b.b_vec) LIMIT 2);
+----
+physical_plan	<REGEX>:.*Index Order Join:.*my_idx.*
+
 # --- delim_join_as_cte = true: the dependent join is materialised as a CTE. ---
 statement ok
 SET delim_join_as_cte = true;
+
+query II
+EXPLAIN SELECT * FROM a, LATERAL (SELECT * FROM b ORDER BY array_distance(a.a_vec, b.b_vec) LIMIT 1);
+----
+physical_plan	<REGEX>:.*Index Order Join:.*my_idx.*
+
+query II
+EXPLAIN SELECT * FROM a, LATERAL (SELECT * FROM b ORDER BY array_distance(a.a_vec, b.b_vec) LIMIT 2);
+----
+physical_plan	<REGEX>:.*Index Order Join:.*my_idx.*
 
 # Exercise the CTE rewrite's projection as well as its plan shape. In particular,
 # LIMIT 2 must preserve the exact payload expressions produced by arg_min.
@@ -57,6 +78,17 @@ ORDER BY a_id, b_str;
 
 # User-written payload expressions must also be copied exactly through the
 # arg_min/UNNEST rewrite, rather than being mistaken for the distance expression.
+query II
+EXPLAIN SELECT a_id, nearest.*
+FROM a, LATERAL (
+    SELECT b_str, CAST(b_vec[1] AS INTEGER) AS first_component, upper(b_str) AS upper_str
+    FROM b
+    ORDER BY array_distance(a.a_vec, b.b_vec)
+    LIMIT 2
+) nearest;
+----
+physical_plan	<REGEX>:.*Index Order Join:.*
+
 query ITIT
 SELECT a_id, nearest.*
 FROM a, LATERAL (
