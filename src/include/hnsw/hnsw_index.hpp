@@ -70,6 +70,8 @@ public:
 	auto Search(const float *query, idx_t k, idx_t ef_search, const IndexRowFilter *row_filter) const
 	    -> std::vector<int64_t>;
 	auto GetDefaultEfSearch() const -> idx_t;
+	//! Has the next vacuum of the index compact it, for PRAGMA hnsw_compact_index. Safe next to scans.
+	auto RequestCompaction() const -> void;
 
 private:
 	//! Adds the rows of `keys`, on the usearch thread slot `thread`
@@ -84,8 +86,8 @@ private:
 	std::atomic<idx_t> index_size {0};
 	//! The usearch thread slots, at least the workers of a parallel build
 	idx_t threads = 1;
-	//! The rows deleted since the last compaction
-	idx_t deleted_since_compaction = 0;
+	//! Whether the next vacuum compacts the index: only PRAGMA hnsw_compact_index compacts, VACUUM alone does not
+	mutable std::atomic<bool> compact_requested {false};
 };
 
 //! Registers pragma_hnsw_index_info(), PRAGMA hnsw_compact_index and the vss_join/vss_match macros

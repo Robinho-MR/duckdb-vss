@@ -242,7 +242,6 @@ auto HNSWIndex::Delete(const DataChunk &keys, const Vector &row_ids) -> void {
 	if (!result) {
 		throw InternalException("Failed to delete from the HNSW index: " + std::string(result.error.what()));
 	}
-	deleted_since_compaction += result.completed;
 	index_size = index.size();
 	if (result.completed != to_remove.size()) {
 		throw InternalException("Failed to delete all rows from the HNSW index. Only deleted " +
@@ -254,23 +253,25 @@ auto HNSWIndex::Delete(const DataChunk &keys, const Vector &row_ids) -> void {
 auto HNSWIndex::Clear() -> void {
 	index.clear();
 	index_size = 0;
-	deleted_since_compaction = 0;
 }
 
 auto HNSWIndex::GetInMemorySize() const -> idx_t {
 	return index.memory_usage();
 }
 
+auto HNSWIndex::RequestCompaction() const -> void {
+	compact_requested = true;
+}
+
 auto HNSWIndex::Vacuum() -> void {
-	// Compacting rebuilds the graph: only worth it after deletes
-	if (deleted_since_compaction == 0) {
+	// VACUUM of the table runs this for every index of it: only the index the pragma named compacts
+	if (!compact_requested.exchange(false)) {
 		return;
 	}
 	auto result = index.compact();
 	if (!result) {
 		throw InternalException("Failed to compact the HNSW index: " + std::string(result.error.what()));
 	}
-	deleted_since_compaction = 0;
 	index_size = index.size();
 }
 

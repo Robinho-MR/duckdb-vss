@@ -138,7 +138,7 @@ std::vector<std::string> SplitQualifiedName(const std::string &name) {
 	return parts;
 }
 
-// Compacting is what the index does on VACUUM after deletes: run VACUUM on the table of the index
+// Marks the index for compaction, then runs VACUUM on its table: the vacuum compacts only the marked index
 std::string CompactIndexQuery(PragmaFunction::QueryInput &input) {
 	auto argument = input.GetConstantArgument(0);
 	if (argument.IsNull() || argument.GetLogicalType().GetTypeId() != LogicalTypeId::VARCHAR) {
@@ -161,6 +161,7 @@ std::string CompactIndexQuery(PragmaFunction::QueryInput &input) {
 	input.GetContext().VisitIndexes(
 	    HNSWIndex::TYPE_NAME,
 	    [&](VisitedIndex &visited) {
+		    visited.GetIndex<HNSWIndex>().RequestCompaction();
 		    query = "VACUUM " + QuoteIdentifier(visited.GetCatalogName()) + "." +
 		            QuoteIdentifier(visited.GetSchemaName()) + "." + QuoteIdentifier(visited.GetTableName());
 		    visited.Stop();
