@@ -1,0 +1,42 @@
+# name: test/sql/hnsw/hnsw_old_format.test
+# description: Indexes stored by the vss extension before it moved to the C API can be read.
+# group: [hnsw]
+
+# test/data/hnsw_v1_vss.db was written by the DuckDB v2.0.1 release CLI with the released vss extension
+# (INSTALL vss), with hnsw_enable_experimental_persistence = true:
+#   CREATE TABLE items AS SELECT i AS id, [i, i % 7, i % 3]::FLOAT[3] AS vec FROM range(100) t(i);
+#   CREATE INDEX items_l2_idx ON items USING HNSW (vec);
+#   CREATE INDEX items_cos_idx ON items USING HNSW (vec) WITH (metric = 'cosine');
+#   DELETE FROM items WHERE id = 50;
+#   CHECKPOINT;
+# The results below are those v2.0.1 returned.
+
+require vss
+
+statement ok
+ATTACH 'test/data/hnsw_v1_vss.db' AS old_vss (READ_ONLY);
+
+query TI
+SELECT index_name, count FROM pragma_hnsw_index_info() WHERE catalog_name = 'old_vss' ORDER BY 1;
+----
+items_cos_idx	99
+items_l2_idx	99
+
+query II
+EXPLAIN SELECT id FROM old_vss.items ORDER BY array_distance(vec, [50, 1, 2]::FLOAT[3]) LIMIT 3;
+----
+physical_plan	<REGEX>:.*Index Order Scan:.*
+
+query I
+SELECT id FROM old_vss.items ORDER BY array_distance(vec, [50, 1, 2]::FLOAT[3]) LIMIT 3;
+----
+49
+51
+52
+
+query I rowsort
+SELECT id FROM old_vss.items ORDER BY array_cosine_distance(vec, [1, 1, 1]::FLOAT[3]) LIMIT 3;
+----
+1
+2
+5

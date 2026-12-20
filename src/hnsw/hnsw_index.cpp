@@ -169,12 +169,31 @@ HNSWIndex::HNSWIndex(IndexType::CreateInput &input) {
 	threads = std::max<idx_t>(1, std::thread::hardware_concurrency());
 
 	if (reader) {
-		if (reader->ReadHeader() != FORMAT_VERSION) {
-			throw InvalidInputException("Cannot load HNSW index \"" + std::string(input.GetName()) +
-			                            "\": it was stored in an unknown format version");
+		// A stream of this extension starts with a header. One written by the vss extension before it moved to the C
+		// API is the bare usearch stream, which starts with the row count of its vectors instead: a header magic as the
+		// row count would be over a billion rows.
+		char prefix[sizeof(uint32_t)] = {};
+		const auto prefix_size = reader->Read(prefix, sizeof(prefix));
+		uint32_t magic = 0;
+		std::memcpy(&magic, prefix, sizeof(magic));
+		idx_t prefix_offset = prefix_size;
+		if (prefix_size == sizeof(magic) && magic == IndexWriter::HEADER_MAGIC) {
+			if (reader->Read<uint32_t>() != FORMAT_VERSION) {
+				throw InvalidInputException("Cannot load HNSW index \"" + std::string(input.GetName()) +
+				                            "\": it was stored in an unknown format version");
+			}
+		} else {
+			// the usearch stream re-reads the bytes it starts with
+			prefix_offset = 0;
 		}
-		auto result = index.load_from_stream(
-		    [&](void *data, std::size_t size) { return reader->Read(data, size) == static_cast<idx_t>(size); });
+		auto result = index.load_from_stream([&](void *data, std::size_t size) {
+			auto out = static_cast<char *>(data);
+			while (size > 0 && prefix_offset < prefix_size) {
+				*out++ = prefix[prefix_offset++];
+				size--;
+			}
+			return reader->Read(out, size) == static_cast<idx_t>(size);
+		});
 		if (!result) {
 			throw IOException("Cannot load HNSW index \"" + std::string(input.GetName()) +
 			                  "\": " + std::string(result.error.what()));
