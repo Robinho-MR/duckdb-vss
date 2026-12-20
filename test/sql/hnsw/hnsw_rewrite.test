@@ -3,7 +3,7 @@
 
 require vss
 
-# Test that we rewrite (1 - array_cosine_similarity) to array_cosine_distance
+# (1 - array_cosine_similarity) is not rewritten to array_cosine_distance, but ORDER BY uses a cosine index for it
 
 statement ok
 CREATE TABLE t1 (v FLOAT[3]);
@@ -14,7 +14,7 @@ INSERT INTO t1 VALUES ([0.8, 0.8, 0.8]);
 query II
 EXPLAIN SELECT 1.0 - array_cosine_similarity(v, [0.2,0.2,0.2]::FLOAT[3]) FROM t1;
 ----
-physical_plan	<REGEX>:.*array_cosine_distance.*
+physical_plan	<REGEX>:.*array_cosine_similarity.*
 
 statement ok
 pragma disable_optimizer;
@@ -32,3 +32,75 @@ pragma enable_optimizer;
 
 query I rowsort RES
 SELECT 1.0 - array_cosine_similarity(v, [0.2,0.2,0.2]::FLOAT[3]) FROM t1;
+
+statement ok
+CREATE TABLE t2 (id INTEGER, v FLOAT[3]);
+
+statement ok
+INSERT INTO t2 SELECT i, [i % 7 + 1, i % 5 + 1, i % 3 + 1]::FLOAT[3] FROM range(200) t(i);
+
+statement ok
+CREATE INDEX t2_cos_idx ON t2 USING HNSW (v) WITH (metric = 'cosine');
+
+statement ok
+CREATE INDEX t2_ip_idx ON t2 USING HNSW (v) WITH (metric = 'ip');
+
+# The similarity spellings of the distances use the index of their metric
+query II
+EXPLAIN SELECT id FROM t2 ORDER BY 1 - array_cosine_similarity(v, [1, 2, 3]::FLOAT[3]) LIMIT 3;
+----
+physical_plan	<REGEX>:.*Index Order Scan:.*
+
+query II
+EXPLAIN SELECT id FROM t2 ORDER BY 1.0 - array_cosine_similarity(v, [1, 2, 3]::FLOAT[3]) LIMIT 3;
+----
+physical_plan	<REGEX>:.*Index Order Scan:.*
+
+query II
+EXPLAIN SELECT id FROM t2 ORDER BY array_cosine_similarity(v, [1, 2, 3]::FLOAT[3]) DESC LIMIT 3;
+----
+physical_plan	<REGEX>:.*Index Order Scan:.*
+
+query II
+EXPLAIN SELECT id FROM t2 ORDER BY -array_inner_product(v, [1, 2, 3]::FLOAT[3]) LIMIT 3;
+----
+physical_plan	<REGEX>:.*Index Order Scan:.*
+
+query II
+EXPLAIN SELECT id FROM t2 ORDER BY array_inner_product(v, [1, 2, 3]::FLOAT[3]) DESC LIMIT 3;
+----
+physical_plan	<REGEX>:.*Index Order Scan:.*
+
+# A similarity in ascending order is the farthest rows: no index answers it
+query II
+EXPLAIN SELECT id FROM t2 ORDER BY array_cosine_similarity(v, [1, 2, 3]::FLOAT[3]) LIMIT 3;
+----
+physical_plan	<!REGEX>:.*Index Order Scan:.*
+
+# The rows are those of an exact top-k: the distances match those of a table scan
+foreach setting index_order_scan_on index_order_scan_off
+
+onlyif setting=index_order_scan_off
+statement ok
+SET disabled_optimizers = 'index_order_scan';
+
+query I nosort cosine_similarity
+SELECT round(1 - array_cosine_similarity(v, [1, 2, 3]::FLOAT[3]), 4) FROM t2 ORDER BY 1 - array_cosine_similarity(v, [1, 2, 3]::FLOAT[3]) LIMIT 5;
+
+query I nosort cosine_distance
+SELECT round(array_cosine_distance(v, [1, 2, 3]::FLOAT[3]), 4) FROM t2 ORDER BY array_cosine_distance(v, [1, 2, 3]::FLOAT[3]) LIMIT 5;
+
+query I nosort inner_product
+SELECT round(array_inner_product(v, [1, 2, 3]::FLOAT[3]), 1) FROM t2 ORDER BY array_inner_product(v, [1, 2, 3]::FLOAT[3]) DESC LIMIT 3;
+
+query I nosort negative_inner_product
+SELECT round(array_inner_product(v, [1, 2, 3]::FLOAT[3]), 1) FROM t2 ORDER BY -array_inner_product(v, [1, 2, 3]::FLOAT[3]) LIMIT 3;
+
+statement ok
+RESET disabled_optimizers;
+
+endloop
+
+# Both spellings of the cosine distance give the same distances
+query I nosort cosine_distance
+SELECT round(1 - array_cosine_similarity(v, [1, 2, 3]::FLOAT[3]), 4) FROM t2 ORDER BY 1 - array_cosine_similarity(v, [1, 2, 3]::FLOAT[3]) LIMIT 5;

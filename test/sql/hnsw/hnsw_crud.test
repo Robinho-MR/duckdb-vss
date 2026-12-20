@@ -69,7 +69,7 @@ SELECT count FROM pragma_hnsw_index_info() WHERE index_name = 'my_idx';
 query II
 EXPLAIN SELECT * FROM t1 ORDER BY array_distance(vec, [1,2,3]::FLOAT[3]) LIMIT 1;
 ----
-physical_plan	<REGEX>:.*HNSW_INDEX_SCAN.*
+physical_plan	<REGEX>:.*Index Order Scan:.*
 
 query I
 SELECT * FROM t1 ORDER BY array_distance(vec, [1,2,3]::FLOAT[3]) LIMIT 1;
@@ -104,7 +104,7 @@ SELECT count FROM pragma_hnsw_index_info() WHERE index_name = 'loaded_delete_idx
 query II
 EXPLAIN SELECT id FROM loaded_delete ORDER BY array_distance(vec, [1,0,0]::FLOAT[3]) LIMIT 1;
 ----
-physical_plan	<REGEX>:.*HNSW_INDEX_SCAN.*
+physical_plan	<REGEX>:.*Index Order Scan:.*
 
 query I
 SELECT id FROM loaded_delete ORDER BY array_distance(vec, [1,0,0]::FLOAT[3]) LIMIT 1;
@@ -142,6 +142,45 @@ query I
 SELECT id FROM t2 ORDER BY array_distance(vec, [1,0,0]::FLOAT[3]) LIMIT 1;
 ----
 3
+
+# The pragma compacts the index it names; another index of the same table keeps working, as does VACUUM.
+statement ok
+CREATE TABLE two_idx AS SELECT i AS id, [i, i % 5, 1]::FLOAT[3] AS vec FROM range(200) r(i);
+
+statement ok
+CREATE INDEX two_l2 ON two_idx USING HNSW (vec);
+
+statement ok
+CREATE INDEX two_cos ON two_idx USING HNSW (vec) WITH (metric = 'cosine');
+
+statement ok
+DELETE FROM two_idx WHERE id % 2 = 0;
+
+statement ok
+PRAGMA hnsw_compact_index('two_l2');
+
+statement error
+PRAGMA hnsw_compact_index('two_missing');
+----
+Index two_missing not found
+
+statement ok
+VACUUM two_idx;
+
+statement ok
+DELETE FROM two_idx WHERE id = 101;
+
+query TI
+SELECT index_name, count FROM pragma_hnsw_index_info() WHERE table_name = 'two_idx' ORDER BY 1;
+----
+two_cos	99
+two_l2	99
+
+query I
+SELECT id FROM two_idx ORDER BY array_distance(vec, [101, 1, 1]::FLOAT[3]) LIMIT 2;
+----
+103
+99
 
 # NULL vectors are not present in HNSW and should not count as failed deletions.
 statement ok

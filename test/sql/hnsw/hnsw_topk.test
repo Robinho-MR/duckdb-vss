@@ -21,12 +21,12 @@ CREATE INDEX my_idx ON t1 USING HNSW (vec);
 query II
 EXPLAIN SELECT min_by(vec, array_distance(vec, [1,2,3]::FLOAT[3]), 3) as x FROM t1;
 ----
-physical_plan	<REGEX>:.*HNSW_INDEX_SCAN.*
+physical_plan	<REGEX>:.*Index Order Scan:.*
 
 query II
 EXPLAIN SELECT list_sum(flatten(min_by(vec, array_distance(vec, [5,5,5]::FLOAT[3]), 3))) BETWEEN 44 AND 50 FROM t1;
 ----
-physical_plan	<REGEX>:.*HNSW_INDEX_SCAN.*
+physical_plan	<REGEX>:.*Index Order Scan:.*
 
 query I
 SELECT list_sum(flatten(min_by(vec, array_distance(vec, [5,5,5]::FLOAT[3]), 3))) BETWEEN 45 AND 50 FROM t1;
